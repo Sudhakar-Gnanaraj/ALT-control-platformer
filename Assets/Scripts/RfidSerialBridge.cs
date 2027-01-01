@@ -38,6 +38,8 @@ public sealed class RfidSerialBridge : MonoBehaviour
     private WindowsSerialPort serial;
     private readonly StringBuilder receiveBuffer = new StringBuilder(256);
     private readonly byte[] readBuffer = new byte[512];
+    private bool joystickOutputEnabled;
+    private float nextJoystickHandshakeAt;
 
     private void Awake()
     {
@@ -57,6 +59,8 @@ public sealed class RfidSerialBridge : MonoBehaviour
         {
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
             serial = new WindowsSerialPort(portName, baudRate);
+            joystickOutputEnabled = false;
+            nextJoystickHandshakeAt = 0f;
             Debug.Log($"RFID bridge connected to {portName} at {baudRate} baud.", this);
 #else
             throw new PlatformNotSupportedException("The RFID serial bridge currently supports Windows only.");
@@ -74,6 +78,12 @@ public sealed class RfidSerialBridge : MonoBehaviour
         if (serial == null || controller == null) return;
         try
         {
+            if (!joystickOutputEnabled && Time.unscaledTime >= nextJoystickHandshakeAt)
+            {
+                serial.Write("JOY,ON\n");
+                nextJoystickHandshakeAt = Time.unscaledTime + 0.5f;
+            }
+
             int count = serial.Read(readBuffer);
             for (int i = 0; i < count; i++)
             {
@@ -98,6 +108,12 @@ public sealed class RfidSerialBridge : MonoBehaviour
 
     private void HandleLine(string line)
     {
+        if (line == "CTRL,READY")
+        {
+            joystickOutputEnabled = true;
+            return;
+        }
+
         if (line.StartsWith("J,", StringComparison.Ordinal))
         {
             HandleJoystickLine(line);
@@ -263,6 +279,11 @@ public sealed class RfidSerialBridge : MonoBehaviour
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool WriteFile(IntPtr file, byte[] buffer, uint bytesToWrite,
+            out uint bytesWritten, IntPtr overlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool CloseHandle(IntPtr file);
 
         public WindowsSerialPort(string portName, int baudRate)
@@ -304,6 +325,15 @@ public sealed class RfidSerialBridge : MonoBehaviour
             if (!ReadFile(handle, buffer, (uint)buffer.Length, out bytesRead, IntPtr.Zero))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             return (int)bytesRead;
+        }
+
+        public void Write(string text)
+        {
+            if (handle == IntPtr.Zero) return;
+            byte[] bytes = Encoding.ASCII.GetBytes(text);
+            uint bytesWritten;
+            if (!WriteFile(handle, bytes, (uint)bytes.Length, out bytesWritten, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
         }
 
         public void Dispose()

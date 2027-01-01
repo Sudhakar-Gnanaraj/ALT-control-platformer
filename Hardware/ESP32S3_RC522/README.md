@@ -49,12 +49,12 @@ Wire with USB unplugged. RC522 `SDA` is SPI chip select, not I2C. Keep the SPI w
 2. Open `Hardware/RfidTwoAndJoystick/RfidTwoAndJoystick.ino`.
 3. Select your exact ESP32-S3 board, set **USB CDC On Boot** as appropriate for the board, and upload.
 4. At **115200 baud**, Serial Monitor should show `R1,READY,VERSION,...` and `R2,READY,VERSION,...`. A reader showing `ERROR` did not respond on SPI; fix that before testing tags.
-5. The sketch sends joystick readings as `J,x,y,pressed` (12-bit axis values and `0`/`1` button state). Present a tag on scanner 1 to send `R1,UID,<hex>`; scanner 2 sends `R2,UID,<hex>`. Remove events are only used to allow a later rescan on scanner 1. Close Serial Monitor before Unity opens the COM port.
+5. With Serial Monitor connected, the sketch prints reader status and RFID events, but no joystick movement. The Unity bridge sends `JOY,ON` when it opens the port; after that, the ESP32 sends `J,x,y,pressed` only when an axis changes by at least 24 counts or the joystick switch changes state. Close Serial Monitor before Unity opens the COM port.
 
 ## Unity setup
 
 1. Let Unity compile `RfidSerialBridge.cs` and `AlternativeControllerPrototype.cs`.
 2. Add **RfidSerialBridge** to the Player in each level, or add it to the shared Player prefab.
 3. Set **Port Name** to the ESP32 COM port (for example `COM7`). In **Tag Mappings**, enter each tag UID and desired block number (`1 = I`, `2 = O`, `3 = T`, `4 = J`, `5 = L`, `6 = S`, `7 = Z`). The known UID `B62D9826` is mapped to block 1 by default.
-4. Keep **Joystick Center X/Y** at 2048 initially. If the block drifts while the stick is centered, read the resting `J,x,y,...` values in Serial Monitor and enter those values as the centers. Toggle **Invert Joystick Y** if pushing forward moves down.
+4. Keep **Joystick Center X/Y** at 2048 initially. If the block drifts while the stick is centered, adjust these center values in the Inspector until it stops. Toggle **Invert Joystick Y** if pushing forward moves down.
 5. Close Serial Monitor and enter Play mode. Scanner 1 adds a mapped block only if that shape is not already on screen. Removing its tag leaves the block in the game. Scanner 2 removes the block that matches its mapped UID; scanning a block that is not present does nothing. The joystick moves the newest falling block; pressing the joystick rotates it when the rotation fits without a collider overlap.

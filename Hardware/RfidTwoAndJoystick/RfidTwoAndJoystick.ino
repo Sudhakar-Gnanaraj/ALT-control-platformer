@@ -22,10 +22,14 @@ bool tagPresent[2] = { false, false };
 bool readerReady[2] = { false, false };
 uint32_t lastReadAt[2] = { 0, 0 };
 uint32_t lastPollAt[2] = { 0, 0 };
-uint32_t lastJoystickAt = 0;
+int lastJoystickX = -1;
+int lastJoystickY = -1;
+int lastJoystickPressed = -1;
+bool joystickOutputEnabled = false;
+String serialCommandBuffer;
 constexpr uint32_t LOST_TAG_MS = 350;
 constexpr uint32_t RFID_POLL_INTERVAL_MS = 60;
-constexpr uint32_t JOYSTICK_INTERVAL_MS = 20;
+constexpr int JOYSTICK_CHANGE_THRESHOLD = 24;
 
 String uidToHex(const MFRC522::Uid& uid) {
   String result;
@@ -105,9 +109,18 @@ void pollReader(uint8_t index, uint32_t now) {
 }
 
 void sendJoystick() {
+  if (!joystickOutputEnabled) return;
   int x = analogRead(JOYSTICK_X_PIN);
   int y = analogRead(JOYSTICK_Y_PIN);
   int pressed = digitalRead(JOYSTICK_SW_PIN) == LOW ? 1 : 0;
+  bool axisChanged = lastJoystickX < 0 || abs(x - lastJoystickX) >= JOYSTICK_CHANGE_THRESHOLD ||
+                     abs(y - lastJoystickY) >= JOYSTICK_CHANGE_THRESHOLD;
+  bool buttonChanged = pressed != lastJoystickPressed;
+  if (!axisChanged && !buttonChanged) return;
+
+  lastJoystickX = x;
+  lastJoystickY = y;
+  lastJoystickPressed = pressed;
   Serial.print("J,");
   Serial.print(x);
   Serial.print(',');
@@ -116,7 +129,24 @@ void sendJoystick() {
   Serial.println(pressed);
 }
 
+void readSerialCommands() {
+  while (Serial.available() > 0) {
+    char c = static_cast<char>(Serial.read());
+    if (c == '\n') {
+      serialCommandBuffer.trim();
+      if (serialCommandBuffer == "JOY,ON") {
+        joystickOutputEnabled = true;
+        Serial.println("CTRL,READY");
+      }
+      serialCommandBuffer = "";
+    } else if (c != '\r' && serialCommandBuffer.length() < 32) {
+      serialCommandBuffer += c;
+    }
+  }
+}
+
 void loop() {
+  readSerialCommands();
   uint32_t now = millis();
   for (uint8_t i = 0; i < 2; ++i) {
     if (readerReady[i] && now - lastPollAt[i] >= RFID_POLL_INTERVAL_MS) {
@@ -126,8 +156,7 @@ void loop() {
     }
   }
 
-  if (now - lastJoystickAt >= JOYSTICK_INTERVAL_MS) {
-    lastJoystickAt = now;
-    sendJoystick();
-  }
+  // Unity enables joystick telemetry with JOY,ON. Serial Monitor stays clear
+  // of joystick movement unless a client explicitly requests these updates.
+  sendJoystick();
 }
