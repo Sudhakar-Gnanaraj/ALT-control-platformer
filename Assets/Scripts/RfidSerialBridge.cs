@@ -5,7 +5,7 @@ using System.Text;
 using UnityEngine;
 
 /// <summary>
-/// Reads the three-reader protocol from Hardware/RfidReadersThree/RfidReadersThree.ino.
+/// Reads the two-reader and joystick protocol from Hardware/RfidTwoAndJoystick/RfidTwoAndJoystick.ino.
 /// Uses the Windows serial API so Unity does not need System.IO.Ports.
 /// </summary>
 public sealed class RfidSerialBridge : MonoBehaviour
@@ -27,13 +27,17 @@ public sealed class RfidSerialBridge : MonoBehaviour
     {
         new TagBlockMapping { tagUid = "B62D9826", blockNumber = 1 }
     };
+    [Tooltip("ADC center reading for joystick X at rest (ESP32-S3 12-bit range is 0–4095).")]
+    [Range(0, 4095)] public int joystickCenterX = 2048;
+    [Tooltip("ADC center reading for joystick Y at rest (ESP32-S3 12-bit range is 0–4095).")]
+    [Range(0, 4095)] public int joystickCenterY = 2048;
+    [Tooltip("Enable if pushing the stick forward moves the block down instead of up.")]
+    public bool invertJoystickY = true;
     public AlternativeControllerPrototype controller;
 
     private WindowsSerialPort serial;
     private readonly StringBuilder receiveBuffer = new StringBuilder(256);
     private readonly byte[] readBuffer = new byte[512];
-    private readonly int[] activeHardwareShape = { -1, -1, -1 };
-    private readonly string[] activeHardwareUid = { null, null, null };
 
     private void Awake()
     {
@@ -94,6 +98,12 @@ public sealed class RfidSerialBridge : MonoBehaviour
 
     private void HandleLine(string line)
     {
+        if (line.StartsWith("J,", StringComparison.Ordinal))
+        {
+            HandleJoystickLine(line);
+            return;
+        }
+
         int readerIndex = GetReaderIndex(line);
         if (readerIndex < 0) return;
 
@@ -106,10 +116,7 @@ public sealed class RfidSerialBridge : MonoBehaviour
 
         if (line.StartsWith(readerPrefix + "EMPTY", StringComparison.Ordinal))
         {
-            if (activeHardwareShape[readerIndex] >= 0 && controller != null)
-                controller.RemoveBlockFromHardware(readerIndex);
-            activeHardwareShape[readerIndex] = -1;
-            activeHardwareUid[readerIndex] = null;
+            // Removing a tag from scanner 1 does not remove its Unity block.
             return;
         }
 
@@ -118,13 +125,6 @@ public sealed class RfidSerialBridge : MonoBehaviour
         if (uid.Length == 0) return;
 
         string normalizedUid = NormalizeUid(uid);
-        if (activeHardwareUid[readerIndex] != null && activeHardwareUid[readerIndex] != normalizedUid)
-        {
-            controller.RemoveBlockFromHardware(readerIndex);
-            activeHardwareShape[readerIndex] = -1;
-            activeHardwareUid[readerIndex] = null;
-        }
-
         if (tagMappings != null)
         {
             for (int i = 0; i < tagMappings.Length; i++)
@@ -133,18 +133,16 @@ public sealed class RfidSerialBridge : MonoBehaviour
                 if (mapping == null || NormalizeUid(mapping.tagUid) != normalizedUid) continue;
 
                 int shapeIndex = Mathf.Clamp(mapping.blockNumber, 1, 7) - 1;
-                for (int otherReader = 0; otherReader < activeHardwareUid.Length; otherReader++)
+                if (readerIndex == 0)
                 {
-                    if (otherReader == readerIndex || activeHardwareUid[otherReader] != normalizedUid) continue;
-                    controller.RemoveBlockFromHardware(otherReader);
-                    activeHardwareShape[otherReader] = -1;
-                    activeHardwareUid[otherReader] = null;
+                    Debug.Log($"Add scanner saw tag {uid}; requesting block {shapeIndex + 1}.", this);
+                    controller.AddBlockFromHardware(shapeIndex);
                 }
-
-                Debug.Log($"RFID R{readerIndex + 1} sees tag {uid}; selecting block {shapeIndex + 1}.", this);
-                controller.PlaceBlockFromHardware(readerIndex, shapeIndex);
-                activeHardwareShape[readerIndex] = shapeIndex;
-                activeHardwareUid[readerIndex] = normalizedUid;
+                else
+                {
+                    Debug.Log($"Remove scanner saw tag {uid}; requesting removal of block {shapeIndex + 1}.", this);
+                    controller.RemoveBlockFromHardware(shapeIndex);
+                }
                 return;
             }
         }
@@ -156,7 +154,22 @@ public sealed class RfidSerialBridge : MonoBehaviour
     {
         if (line.Length < 3 || line[0] != 'R' || line[2] != ',') return -1;
         char id = line[1];
-        return id >= '1' && id <= '3' ? id - '1' : -1;
+        return id >= '1' && id <= '2' ? id - '1' : -1;
+    }
+
+    private void HandleJoystickLine(string line)
+    {
+        string[] values = line.Split(',');
+        int rawX;
+        int rawY;
+        int pressed;
+        if (values.Length != 4 || !int.TryParse(values[1], out rawX) ||
+            !int.TryParse(values[2], out rawY) || !int.TryParse(values[3], out pressed)) return;
+
+        float x = Mathf.Clamp((rawX - joystickCenterX) / 2048f, -1f, 1f);
+        float y = Mathf.Clamp((rawY - joystickCenterY) / 2048f, -1f, 1f);
+        if (invertJoystickY) y = -y;
+        controller.SetJoystickInput(new Vector2(x, y), pressed != 0);
     }
 
     private static string NormalizeUid(string uid)

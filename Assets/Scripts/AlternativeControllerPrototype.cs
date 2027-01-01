@@ -47,20 +47,18 @@ public sealed class AlternativeControllerPrototype : MonoBehaviour
     private ControlMode modeBeforeLevelSelect;
     private PrototypeFallingPiece activePiece;
     private int activeShape = -1;
-    private int activeReaderIndex = -1;
-    private PrototypeFallingPiece keyboardPiece;
-    private int keyboardShape = -1;
-    private int keyboardSelectionOrder;
-    private readonly PrototypeFallingPiece[] readerPieces = new PrototypeFallingPiece[3];
-    private readonly int[] readerShapes = { -1, -1, -1 };
-    private readonly int[] readerSelectionOrder = { 0, 0, 0 };
+    private readonly PrototypeFallingPiece[] blockPieces = new PrototypeFallingPiece[7];
+    private readonly int[] blockSelectionOrder = new int[7];
     private int selectionOrder;
+    private Vector2 joystickInput;
+    private bool joystickButtonHeld;
+    private bool joystickRotateRequested;
     private Vector2 playerSpawn;
     private float entryTargetX;
     private bool playerWasSimulatedBeforeMenu;
-    private readonly PrototypeFallingPiece[] piecesBeforeMenu = new PrototypeFallingPiece[4];
-    private readonly bool[] pieceSimulationBeforeMenu = new bool[4];
-    private readonly Vector2[] pieceVelocityBeforeMenu = new Vector2[4];
+    private readonly PrototypeFallingPiece[] piecesBeforeMenu = new PrototypeFallingPiece[7];
+    private readonly bool[] pieceSimulationBeforeMenu = new bool[7];
+    private readonly Vector2[] pieceVelocityBeforeMenu = new Vector2[7];
     private bool levelComplete;
     private bool grounded;
     private float walkTimer;
@@ -103,6 +101,7 @@ public sealed class AlternativeControllerPrototype : MonoBehaviour
             return;
         }
 
+        if (mode != ControlMode.FallingPiece) joystickRotateRequested = false;
         RemoveNonActivePiecesAtScreenEdges();
 
         if (mode == ControlMode.Entering)
@@ -126,9 +125,11 @@ public sealed class AlternativeControllerPrototype : MonoBehaviour
 
         if (mode == ControlMode.FallingPiece)
         {
-            bool rotated = Keyboard.current.rKey.wasPressedThisFrame && activePiece != null && activePiece.TryRotate();
+            bool rotationRequested = Keyboard.current.rKey.wasPressedThisFrame || joystickRotateRequested;
+            joystickRotateRequested = false;
+            bool rotated = rotationRequested && activePiece != null && activePiece.TryRotate();
             SteerPiece();
-            if (Keyboard.current.rKey.wasPressedThisFrame)
+            if (rotationRequested)
                 SetStatus(rotated ? "BLOCK ROTATED — continue steering with WASD" :
                     "ROTATION BLOCKED — the block would overlap a collider");
             if (activePiece != null && activePiece.TouchesScreenEdge(gameCamera))
@@ -164,6 +165,7 @@ public sealed class AlternativeControllerPrototype : MonoBehaviour
                 playerBody.linearVelocity = velocity;
                 mode = ControlMode.Player;
                 SetCharacterSprite(idleSprite);
+                if (SelectMostRecentPieceForMode()) return;
                 SetStatus(PlayerInstructions());
             }
             return;
@@ -198,7 +200,7 @@ public sealed class AlternativeControllerPrototype : MonoBehaviour
 
         if (activePiece != null && activePiece.IsLanded)
         {
-            SetStatus("BRIDGE READY — A/D to cross\nRFID tags can hold 3 blocks total");
+            SetStatus("BRIDGE READY — A/D to cross\nScanner 1 adds; scanner 2 removes mapped blocks");
         }
         else if (activePiece == null)
         {
@@ -348,23 +350,34 @@ public sealed class AlternativeControllerPrototype : MonoBehaviour
 
     private string PlayerInstructions()
     {
-        return "Choose a numbered block  ·  A/D move  ·  W jump\nWASD steers blocks  ·  R rotates  ·  Esc: levels";
+        return "Scanner 1 adds a mapped block · Scanner 2 removes it\nJoystick moves/rotates the newest falling block · Esc: levels";
     }
 
     private void SpawnPiece(int shapeIndex)
     {
-        if (activePiece != null) ForgetPiece(activePiece);
-        if (GetPieceCount() >= 3)
+        if (blockPieces[shapeIndex] != null)
         {
-            SelectMostRecentPieceOrPlayer();
-            SetStatus("MAXIMUM 3 BLOCKS — remove an RFID tag first");
+            if (activePiece == blockPieces[shapeIndex])
+                RemovePieceFromScreen(shapeIndex);
+            else
+                SetActivePiece(blockPieces[shapeIndex], shapeIndex);
             return;
         }
 
-        keyboardPiece = CreatePiece(shapeIndex, 0f);
-        keyboardShape = shapeIndex;
-        keyboardSelectionOrder = ++selectionOrder;
-        SetActivePiece(keyboardPiece, keyboardShape, -1);
+        AddNewPiece(shapeIndex);
+    }
+
+    private void AddNewPiece(int shapeIndex)
+    {
+        PrototypeFallingPiece piece = CreatePiece(shapeIndex, GetShapeSpawnX(shapeIndex));
+        blockPieces[shapeIndex] = piece;
+        blockSelectionOrder[shapeIndex] = ++selectionOrder;
+        if (mode == ControlMode.Entering)
+        {
+            SetStatus("PLAYER ENTERING — block added; joystick control starts after entry");
+            return;
+        }
+        SetActivePiece(piece, shapeIndex);
     }
 
     private PrototypeFallingPiece CreatePiece(int shapeIndex, float spawnX)
@@ -426,165 +439,141 @@ public sealed class AlternativeControllerPrototype : MonoBehaviour
         return piece;
     }
 
-    /// <summary>Places or refreshes the block held by one of the three RFID readers.</summary>
-    public void PlaceBlockFromHardware(int readerIndex, int shapeIndex)
+    /// <summary>Adds a mapped RFID block only if that shape is not already on screen.</summary>
+    public void AddBlockFromHardware(int shapeIndex)
     {
-        if (readerIndex < 0 || readerIndex >= readerPieces.Length || shapeIndex < 0 ||
-            shapeIndex >= Shapes.Length || mode == ControlMode.Entering || mode == ControlMode.LevelSelect) return;
-
-        PrototypeFallingPiece existing = readerPieces[readerIndex];
-        if (existing != null && readerShapes[readerIndex] == shapeIndex)
-        {
-            readerSelectionOrder[readerIndex] = ++selectionOrder;
-            SetActivePiece(existing, shapeIndex, readerIndex);
-            return;
-        }
-
-        if (existing != null) ForgetPiece(existing);
-        if (GetPieceCount() >= 3)
-        {
-            SelectMostRecentPieceOrPlayer();
-            SetStatus("MAXIMUM 3 BLOCKS — remove an RFID tag first");
-            return;
-        }
-
-        PrototypeFallingPiece piece = CreatePiece(shapeIndex, GetReaderSpawnX(readerIndex));
-        readerPieces[readerIndex] = piece;
-        readerShapes[readerIndex] = shapeIndex;
-        readerSelectionOrder[readerIndex] = ++selectionOrder;
-        SetActivePiece(piece, shapeIndex, readerIndex);
+        if (shapeIndex < 0 || shapeIndex >= blockPieces.Length || mode == ControlMode.LevelSelect ||
+            blockPieces[shapeIndex] != null) return;
+        AddNewPiece(shapeIndex);
     }
 
-    /// <summary>Removes the block belonging to a reader when its tag leaves the antenna.</summary>
-    public void RemoveBlockFromHardware(int readerIndex)
+    /// <summary>Removes a mapped block from the screen if that shape is currently present.</summary>
+    public void RemoveBlockFromHardware(int shapeIndex)
     {
-        if (readerIndex < 0 || readerIndex >= readerPieces.Length) return;
-        PrototypeFallingPiece piece = readerPieces[readerIndex];
-        if (piece == null) return;
-
-        bool wasActive = piece == activePiece;
-        ForgetPiece(piece);
-        if (wasActive && mode != ControlMode.LevelSelect)
-            SelectMostRecentPieceOrPlayer();
+        RemovePieceFromScreen(shapeIndex);
     }
 
-    private void SetActivePiece(PrototypeFallingPiece piece, int shapeIndex, int readerIndex)
+    public void SetJoystickInput(Vector2 axis, bool rotatePressed)
+    {
+        joystickInput = Vector2.ClampMagnitude(axis, 1f);
+        if (rotatePressed && !joystickButtonHeld) joystickRotateRequested = true;
+        joystickButtonHeld = rotatePressed;
+    }
+
+    private void SetActivePiece(PrototypeFallingPiece piece, int shapeIndex)
     {
         activePiece = piece;
         activeShape = shapeIndex;
-        activeReaderIndex = readerIndex;
         if (piece == null || mode == ControlMode.LevelSelect) return;
 
         if (piece.IsLanded)
         {
             mode = ControlMode.Player;
             playerBody.simulated = true;
-            SetStatus("BLOCK " + (shapeIndex + 1) + " LANDED — A/D to cross\nWASD steers the most recently scanned falling block");
+            SetStatus("BLOCK " + (shapeIndex + 1) + " LANDED — A/D to cross\nJoystick steers the most recently added falling block");
         }
         else
         {
             mode = ControlMode.FallingPiece;
             playerBody.linearVelocity = Vector2.zero;
             playerBody.simulated = false;
-            SetStatus("BLOCK " + (shapeIndex + 1) + " FALLING — WASD steers this block\nUp to 3 RFID blocks can be active");
+            SetStatus("BLOCK " + (shapeIndex + 1) + " FALLING — joystick steers this block\nPress the stick to rotate");
         }
     }
 
     private void ForgetPiece(PrototypeFallingPiece piece)
     {
         if (piece == null) return;
-        if (keyboardPiece == piece)
+        for (int i = 0; i < blockPieces.Length; i++)
         {
-            keyboardPiece = null;
-            keyboardShape = -1;
-            keyboardSelectionOrder = 0;
-        }
-        for (int i = 0; i < readerPieces.Length; i++)
-        {
-            if (readerPieces[i] != piece) continue;
-            readerPieces[i] = null;
-            readerShapes[i] = -1;
-            readerSelectionOrder[i] = 0;
+            if (blockPieces[i] != piece) continue;
+            blockPieces[i] = null;
+            blockSelectionOrder[i] = 0;
         }
         if (activePiece == piece)
         {
             activePiece = null;
             activeShape = -1;
-            activeReaderIndex = -1;
         }
         Destroy(piece.gameObject);
     }
 
-    private int GetPieceCount()
-    {
-        int count = keyboardPiece != null ? 1 : 0;
-        for (int i = 0; i < readerPieces.Length; i++)
-            if (readerPieces[i] != null) count++;
-        return count;
-    }
-
     private PrototypeFallingPiece GetPieceAtSlot(int slot)
     {
-        if (slot == 0) return keyboardPiece;
-        int readerIndex = slot - 1;
-        return readerIndex >= 0 && readerIndex < readerPieces.Length ? readerPieces[readerIndex] : null;
+        return slot >= 0 && slot < blockPieces.Length ? blockPieces[slot] : null;
     }
 
-    private float GetReaderSpawnX(int readerIndex)
+    private float GetShapeSpawnX(int shapeIndex)
     {
         float halfWidth = gameCamera != null ? gameCamera.orthographicSize * gameCamera.aspect : 5f;
-        float spacing = Mathf.Min(3f, halfWidth * 0.5f);
         float centerX = gameCamera != null ? gameCamera.transform.position.x : 0f;
-        return centerX + (readerIndex - 1) * spacing;
+        float spacing = Mathf.Min(3f, halfWidth * 0.5f);
+        return centerX + ((shapeIndex % 3) - 1) * spacing;
     }
 
     private void SelectMostRecentPieceOrPlayer()
     {
-        PrototypeFallingPiece latest = keyboardPiece;
-        int latestShape = keyboardShape;
-        int latestReader = -1;
-        int latestOrder = keyboardPiece != null ? keyboardSelectionOrder : -1;
-        for (int i = 0; i < readerPieces.Length; i++)
-        {
-            if (readerPieces[i] == null || readerSelectionOrder[i] < latestOrder) continue;
-            latest = readerPieces[i];
-            latestShape = readerShapes[i];
-            latestReader = i;
-            latestOrder = readerSelectionOrder[i];
-        }
-
-        if (latest != null)
-        {
-            SetActivePiece(latest, latestShape, latestReader);
-            return;
-        }
+        if (SelectMostRecentPieceForMode()) return;
 
         activePiece = null;
         activeShape = -1;
-        activeReaderIndex = -1;
         if (mode != ControlMode.Entering && mode != ControlMode.LevelSelect)
         {
             mode = ControlMode.Player;
             playerBody.simulated = true;
-            SetStatus("NO FALLING BLOCK — WASD moves the player\nEsc: choose a level");
+            SetStatus("NO FALLING BLOCK — joystick is ready for the next added block\nScanner 2 removes mapped blocks");
         }
+    }
+
+    private bool SelectMostRecentPieceForMode()
+    {
+        PrototypeFallingPiece latest = null;
+        int latestShape = -1;
+        int latestOrder = -1;
+        for (int i = 0; i < blockPieces.Length; i++)
+        {
+            if (blockPieces[i] == null || blockSelectionOrder[i] < latestOrder) continue;
+            latest = blockPieces[i];
+            latestShape = i;
+            latestOrder = blockSelectionOrder[i];
+        }
+
+        if (latest != null)
+        {
+            SetActivePiece(latest, latestShape);
+            return true;
+        }
+        return false;
+    }
+
+    private void RemovePieceFromScreen(int shapeIndex)
+    {
+        if (shapeIndex < 0 || shapeIndex >= blockPieces.Length) return;
+        PrototypeFallingPiece piece = blockPieces[shapeIndex];
+        if (piece == null) return;
+        bool wasActive = piece == activePiece;
+        ForgetPiece(piece);
+        if (wasActive && mode != ControlMode.LevelSelect) SelectMostRecentPieceOrPlayer();
     }
 
     private void SteerPiece()
     {
         if (activePiece == null || activePiece.IsLanded) return;
         Keyboard keyboard = Keyboard.current;
-        float horizontal = (keyboard.dKey.isPressed ? 1f : 0f) - (keyboard.aKey.isPressed ? 1f : 0f);
+        float keyboardHorizontal = (keyboard.dKey.isPressed ? 1f : 0f) - (keyboard.aKey.isPressed ? 1f : 0f);
+        float keyboardVertical = (keyboard.wKey.isPressed ? 1f : 0f) - (keyboard.sKey.isPressed ? 1f : 0f);
+        float horizontal = Mathf.Abs(joystickInput.x) > 0.18f ? joystickInput.x : keyboardHorizontal;
+        float vertical = Mathf.Abs(joystickInput.y) > 0.18f ? joystickInput.y : keyboardVertical;
         Vector2 velocity = activePiece.Body.linearVelocity;
         velocity.x = horizontal * blockSpeed;
-        if (keyboard.wKey.isPressed) velocity.y = blockSpeed;
-        else if (keyboard.sKey.isPressed) velocity.y = -blockDropSpeed;
+        if (vertical > 0.18f) velocity.y = vertical * blockSpeed;
+        else if (vertical < -0.18f) velocity.y = vertical * blockDropSpeed;
         else velocity.y = Mathf.Max(velocity.y, -blockFallSpeed);
         activePiece.Body.linearVelocity = velocity;
         if (activePiece.IsTouchingSurface)
             SetStatus("BLOCK " + (activeShape + 1) + " TOUCHDOWN — steer during the lock delay");
         else
-            SetStatus("BLOCK " + (activeShape + 1) + " FALLING — WASD steers the most recently scanned block\nUp to 3 blocks can be active");
+            SetStatus("BLOCK " + (activeShape + 1) + " FALLING — joystick steers this block\nPress the stick to rotate");
     }
 
     public void PieceLanded(PrototypeFallingPiece piece)
@@ -600,25 +589,19 @@ public sealed class AlternativeControllerPrototype : MonoBehaviour
         if (activePiece != null) ForgetPiece(activePiece);
         SelectMostRecentPieceOrPlayer();
         if (activePiece != null)
-            SetStatus("BLOCK REMOVED — WASD steers the most recently scanned block");
+            SetStatus("BLOCK REMOVED — joystick steers the newest falling block");
     }
 
     private void RestartLevel()
     {
-        if (keyboardPiece != null) Destroy(keyboardPiece.gameObject);
-        for (int i = 0; i < readerPieces.Length; i++)
+        for (int i = 0; i < blockPieces.Length; i++)
         {
-            if (readerPieces[i] != null) Destroy(readerPieces[i].gameObject);
-            readerPieces[i] = null;
-            readerShapes[i] = -1;
-            readerSelectionOrder[i] = 0;
+            if (blockPieces[i] != null) Destroy(blockPieces[i].gameObject);
+            blockPieces[i] = null;
+            blockSelectionOrder[i] = 0;
         }
-        keyboardPiece = null;
-        keyboardShape = -1;
-        keyboardSelectionOrder = 0;
         activePiece = null;
         activeShape = -1;
-        activeReaderIndex = -1;
         mode = ControlMode.Player;
         playerBody.simulated = true;
         playerBody.position = new Vector2(entryTargetX, playerSpawn.y);
@@ -632,11 +615,9 @@ public sealed class AlternativeControllerPrototype : MonoBehaviour
     private void RemoveNonActivePiecesAtScreenEdges()
     {
         if (gameCamera == null) return;
-        if (keyboardPiece != null && keyboardPiece != activePiece && keyboardPiece.TouchesScreenEdge(gameCamera))
-            ForgetPiece(keyboardPiece);
-        for (int i = 0; i < readerPieces.Length; i++)
+        for (int i = 0; i < blockPieces.Length; i++)
         {
-            PrototypeFallingPiece piece = readerPieces[i];
+            PrototypeFallingPiece piece = blockPieces[i];
             if (piece != null && piece != activePiece && piece.TouchesScreenEdge(gameCamera))
                 ForgetPiece(piece);
         }
